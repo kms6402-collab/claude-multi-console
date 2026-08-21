@@ -4,7 +4,20 @@ const fs = require('fs');
 const os = require('os');
 const pty = require('node-pty');
 
-const PROFILES_FILE = path.join(app.getPath('userData'), 'profiles.json');
+// Portable config: settings live next to the executable (or the project
+// folder in dev) rather than in AppData, so the app carries its state with
+// it. Falls back to the normal per-user data dir if that location isn't
+// writable (e.g. installed under Program Files, or extracted read-only).
+function resolveConfigDir() {
+  const preferred = app.isPackaged ? path.dirname(process.execPath) : __dirname;
+  try {
+    fs.accessSync(preferred, fs.constants.W_OK);
+    return preferred;
+  } catch (_) {
+    return app.getPath('userData');
+  }
+}
+const STATE_FILE = path.join(resolveConfigDir(), 'claude-multi-console.state.json');
 
 /** @type {Map<string, import('node-pty').IPty>} */
 const sessions = new Map();
@@ -95,16 +108,17 @@ ipcMain.handle('dialog:chooseFolder', async (event, defaultPath) => {
   return result.filePaths[0];
 });
 
-ipcMain.handle('profiles:load', () => {
+ipcMain.handle('state:load', () => {
   try {
-    return JSON.parse(fs.readFileSync(PROFILES_FILE, 'utf-8'));
+    return JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8'));
   } catch (_) {
-    return [];
+    return null;
   }
 });
 
-ipcMain.handle('profiles:save', (event, profiles) => {
-  fs.mkdirSync(path.dirname(PROFILES_FILE), { recursive: true });
-  fs.writeFileSync(PROFILES_FILE, JSON.stringify(profiles, null, 2), 'utf-8');
+ipcMain.handle('state:save', (event, state) => {
+  try {
+    fs.writeFileSync(STATE_FILE, JSON.stringify(state), 'utf-8');
+  } catch (_) { /* best-effort — a lost write just means state doesn't persist */ }
   return true;
 });

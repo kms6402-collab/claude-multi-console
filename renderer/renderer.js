@@ -19,9 +19,6 @@ let activeTabId = null;
  */
 const sessions = {};
 
-/** {id,name,cwd,command}[] persisted to disk */
-let profiles = [];
-
 let homeDir = 'C:\\';
 let focusedSessionId = null;
 
@@ -31,7 +28,6 @@ const tabsEl = el('tabs');
 const panesContainer = el('panes-container');
 const emptyState = el('empty-state');
 const sessionListEl = el('session-list');
-const profileListEl = el('profile-list');
 
 function uid() {
   return (crypto.randomUUID && crypto.randomUUID()) || `id-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -46,23 +42,17 @@ const modalTitle = el('modal-title');
 const modalName = el('modal-name');
 const modalCwd = el('modal-cwd');
 const modalCommand = el('modal-command');
-const modalCommandField = el('modal-command-field');
-const modalSaveRow = el('modal-save-row');
-const modalSaveProfile = el('modal-save-profile');
 const modalBrowse = el('modal-browse');
 const modalOk = el('modal-ok');
 const modalCancel = el('modal-cancel');
 
-function openSessionModal({ title, defaultName, defaultCwd, defaultCommand, launch = true, okLabel }) {
+function openSessionModal({ title, defaultName, defaultCwd, defaultCommand, okLabel }) {
   return new Promise((resolve) => {
     modalTitle.textContent = title;
     modalName.value = defaultName || '';
     modalCwd.value = defaultCwd || homeDir;
     modalCommand.value = defaultCommand || 'claude';
-    modalSaveProfile.checked = false;
-    modalCommandField.classList.toggle('hidden', !launch);
-    modalSaveRow.classList.toggle('hidden', !launch);
-    modalOk.textContent = okLabel || (launch ? '실행' : '저장');
+    modalOk.textContent = okLabel || '실행';
     modalOverlay.classList.remove('hidden');
     modalName.focus();
     modalName.select();
@@ -78,9 +68,8 @@ function openSessionModal({ title, defaultName, defaultCwd, defaultCommand, laun
       const name = modalName.value.trim() || 'session';
       const cwd = modalCwd.value.trim() || homeDir;
       const command = modalCommand.value.trim() || 'claude';
-      const saveProfile = modalSaveProfile.checked;
       cleanup();
-      resolve({ name, cwd, command, saveProfile });
+      resolve({ name, cwd, command });
     };
     const onCancel = () => {
       cleanup();
@@ -129,7 +118,7 @@ async function createSessionRecord({ name, cwd, command, tabId }) {
   actionsEl.append(
     makeMiniBtn('⬌', '오른쪽으로 분할', () => splitPane(id, 'row')),
     makeMiniBtn('⬍', '아래로 분할', () => splitPane(id, 'col')),
-    makeMiniBtn('✎', '이름 변경', () => renameSession(id)),
+    makeMiniBtn('✎', '이름 변경', () => startInlineRename(id, nameEl)),
     makeMiniBtn('✕', '세션 종료', () => closePane(id))
   );
 
@@ -240,15 +229,34 @@ function killSession(id) {
   delete sessions[id];
 }
 
-function renameSession(id) {
+// Electron does not implement window.prompt() (it silently no-ops), so
+// renaming has to happen via inline contenteditable instead of a native
+// dialog. `displayEl` is whichever on-screen label the user clicked to
+// start editing (the pane header name, or the sidebar list name).
+function startInlineRename(id, displayEl) {
   const s = sessions[id];
   if (!s) return;
-  const next = window.prompt('세션 이름', s.name);
-  if (next && next.trim()) {
-    s.name = next.trim();
+  displayEl.contentEditable = 'true';
+  displayEl.spellcheck = false;
+  displayEl.focus();
+  document.execCommand('selectAll', false, null);
+
+  const commit = () => {
+    displayEl.contentEditable = 'false';
+    displayEl.removeEventListener('blur', commit);
+    displayEl.removeEventListener('keydown', onKeydown);
+    const next = displayEl.textContent.trim();
+    s.name = next || s.name;
     s.nameEl.textContent = s.name;
     renderSessionList();
-  }
+    persistLayout();
+  };
+  const onKeydown = (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); displayEl.blur(); }
+    if (e.key === 'Escape') { displayEl.textContent = s.name; displayEl.blur(); }
+  };
+  displayEl.addEventListener('blur', commit);
+  displayEl.addEventListener('keydown', onKeydown);
 }
 
 // ---------------------------------------------------------------------------
@@ -266,6 +274,7 @@ function findNodeBySessionId(root, sessionId) {
 
 function collectSessionIds(node, out = []) {
   if (node.type === 'leaf') { out.push(node.sessionId); return out; }
+  if (node.type === 'grid') { out.push(...node.sessionIds); return out; }
   for (const child of node.children) collectSessionIds(child, out);
   return out;
 }
@@ -274,6 +283,13 @@ function buildPaneDOM(node) {
   if (node.type === 'leaf') {
     return sessions[node.sessionId].wrapperEl;
   }
+  if (node.type === 'grid') {
+    const gridEl = document.createElement('div');
+    gridEl.className = 'pane-grid';
+    gridEl.style.gridTemplateColumns = `repeat(${node.cols}, 1fr)`;
+    node.sessionIds.forEach((sid) => gridEl.appendChild(sessions[sid].wrapperEl));
+    return gridEl;
+  }
   const splitEl = document.createElement('div');
   splitEl.className = `pane-split dir-${node.dir}`;
 
@@ -281,7 +297,7 @@ function buildPaneDOM(node) {
     const branch = document.createElement('div');
     branch.className = 'pane-branch';
     branch.style.flex = `${node.sizes[i]} ${node.sizes[i]} 0%`;
-    if (node.dir === 'row') branch.style.flexDirection = 'column';
+    branch.style.flexDirection = node.dir === 'row' ? 'column' : 'row';
     branch.appendChild(buildPaneDOM(child));
     splitEl.appendChild(branch);
 
@@ -326,6 +342,7 @@ function attachResizer(resizer, node, index, splitEl) {
       resizer.classList.remove('active');
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      persistLayout();
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -360,8 +377,7 @@ async function newTab() {
     title: '새 세션 / 새 탭',
     defaultName: `세션 ${tabs.length + 1}`,
     defaultCwd: homeDir,
-    defaultCommand: 'claude',
-    launch: true
+    defaultCommand: 'claude'
   });
   if (!result) return;
 
@@ -374,12 +390,11 @@ async function newTab() {
   sessions[sessionId].tabId = tab.id;
   tabs.push(tab);
 
-  if (result.saveProfile) saveProfileFrom(result);
-
   rebuildTabDOM(tab);
   switchToTab(tab.id);
   renderTabBar();
   renderSessionList();
+  persistLayout();
 }
 
 function switchToTab(tabId) {
@@ -417,6 +432,7 @@ async function closeTab(tabId) {
   renderTabBar();
   renderSessionList();
   updateEmptyState();
+  persistLayout();
 }
 
 function renderTabBar() {
@@ -439,6 +455,7 @@ function renderTabBar() {
       nameEl.contentEditable = 'false';
       tab.name = nameEl.textContent.trim() || tab.name;
       nameEl.textContent = tab.name;
+      persistLayout();
     });
     nameEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); nameEl.blur(); }
@@ -475,13 +492,23 @@ async function splitPane(sessionId, dir) {
     title: dir === 'row' ? '오른쪽으로 분할' : '아래로 분할',
     defaultName: `세션 ${Object.keys(sessions).length + 1}`,
     defaultCwd: s.cwd,
-    defaultCommand: 'claude',
-    launch: true
+    defaultCommand: 'claude'
   });
   if (!result) return;
 
   const newId = await createSessionRecord({ name: result.name, cwd: result.cwd, command: result.command, tabId: tab.id });
-  if (result.saveProfile) saveProfileFrom(result);
+
+  if (tab.root.type === 'grid') {
+    // A grid tab has no notion of "split left/right vs up/down" — it's a
+    // flat cell list that CSS grid auto-flows into extra rows, so a split
+    // request from either button just appends one more cell.
+    tab.root.sessionIds.push(newId);
+    rebuildTabDOM(tab);
+    renderSessionList();
+    setFocusedSession(newId);
+    persistLayout();
+    return;
+  }
 
   const oldNode = findNodeBySessionId(tab.root, sessionId);
   const parent = oldNode.parent;
@@ -500,6 +527,7 @@ async function splitPane(sessionId, dir) {
   rebuildTabDOM(tab);
   renderSessionList();
   setFocusedSession(newId);
+  persistLayout();
 }
 
 function closePane(sessionId) {
@@ -507,6 +535,19 @@ function closePane(sessionId) {
   if (!s) return;
   const tab = tabs.find((t) => t.id === s.tabId);
   if (!tab) return;
+
+  if (tab.root.type === 'grid') {
+    killSession(sessionId);
+    tab.root.sessionIds = tab.root.sessionIds.filter((id) => id !== sessionId);
+    if (tab.root.sessionIds.length === 0) {
+      closeTab(tab.id);
+      return;
+    }
+    rebuildTabDOM(tab);
+    renderSessionList();
+    persistLayout();
+    return;
+  }
 
   const node = findNodeBySessionId(tab.root, sessionId);
   const parent = node.parent;
@@ -533,6 +574,58 @@ function closePane(sessionId) {
 
   rebuildTabDOM(tab);
   renderSessionList();
+  persistLayout();
+}
+
+// ---------------------------------------------------------------------------
+// Grid layout (cols x rows) — an alternative to manual split/drag-resize.
+// Arranges the active tab's sessions into an even CSS grid. If there are
+// fewer sessions than cols*rows, the shortfall is created (via one shared
+// modal, not one per cell); existing sessions are never discarded even if
+// the requested grid is smaller than the current pane count.
+// ---------------------------------------------------------------------------
+
+function clamp(n, min, max) {
+  return Math.min(Math.max(n, min), max);
+}
+
+async function applyGrid() {
+  if (!activeTabId) return;
+  const tab = tabs.find((t) => t.id === activeTabId);
+  if (!tab) return;
+
+  const cols = clamp(parseInt(el('grid-cols').value, 10) || 1, 1, 8);
+  const rows = clamp(parseInt(el('grid-rows').value, 10) || 1, 1, 8);
+  const target = cols * rows;
+
+  const existingIds = collectSessionIds(tab.root);
+  let finalIds = existingIds;
+
+  if (existingIds.length < target) {
+    const need = target - existingIds.length;
+    const baseCwd = existingIds.length > 0 ? sessions[existingIds[0]].cwd : homeDir;
+    const result = await openSessionModal({
+      title: `그리드에 세션 ${need}개 추가`,
+      defaultName: `세션 ${existingIds.length + 1}`,
+      defaultCwd: baseCwd,
+      defaultCommand: 'claude',
+      okLabel: '추가'
+    });
+    if (!result) return;
+
+    const newIds = [];
+    for (let i = 0; i < need; i++) {
+      const name = need === 1 ? result.name : `${result.name} ${i + 1}`;
+      const id = await createSessionRecord({ name, cwd: result.cwd, command: result.command, tabId: tab.id });
+      newIds.push(id);
+    }
+    finalIds = [...existingIds, ...newIds];
+  }
+
+  tab.root = { type: 'grid', cols, sessionIds: finalIds, parent: null };
+  rebuildTabDOM(tab);
+  renderSessionList();
+  persistLayout();
 }
 
 // ---------------------------------------------------------------------------
@@ -562,18 +655,27 @@ function renderSessionList() {
     const dot = document.createElement('span');
     dot.className = 'status-dot ' + (s.exited ? 'exited' : 'running');
 
+    const nameWrap = document.createElement('span');
+    nameWrap.className = 'name';
+
     const nameSpan = document.createElement('span');
-    nameSpan.className = 'name';
-    nameSpan.textContent = s.name + (tab ? ` · ${tab.name}` : '');
+    nameSpan.className = 'name-editable';
+    nameSpan.textContent = s.name;
+
+    const tabSuffix = document.createElement('span');
+    tabSuffix.className = 'name-tab-suffix';
+    tabSuffix.textContent = tab ? ` · ${tab.name}` : '';
+
+    nameWrap.append(nameSpan, tabSuffix);
 
     const actions = document.createElement('div');
     actions.className = 'actions';
     actions.append(
-      makeMiniBtn('✎', '이름 변경', () => renameSession(id)),
+      makeMiniBtn('✎', '이름 변경', () => startInlineRename(id, nameSpan)),
       makeMiniBtn('✕', '종료', () => closePane(id))
     );
 
-    row1.append(dot, nameSpan, actions);
+    row1.append(dot, nameWrap, actions);
 
     const cwdSpan = document.createElement('div');
     cwdSpan.className = 'cwd';
@@ -590,74 +692,83 @@ function renderSessionList() {
 }
 
 // ---------------------------------------------------------------------------
-// Sidebar: saved profiles
+// Layout persistence — remembers the last session so it comes back on the
+// next launch. Session identity (the live pty) can't survive a restart, so
+// what's saved is a recipe (name/cwd/command per pane, plus the tree shape)
+// that gets replayed into fresh sessions on load, not the sessions themselves.
 // ---------------------------------------------------------------------------
 
-async function loadProfiles() {
-  profiles = (await ipcRenderer.invoke('profiles:load')) || [];
-  renderProfileList();
-}
-
-function persistProfiles() {
-  ipcRenderer.invoke('profiles:save', profiles);
-}
-
-function saveProfileFrom({ name, cwd, command }) {
-  profiles.push({ id: uid(), name, cwd, command });
-  persistProfiles();
-  renderProfileList();
-}
-
-function renderProfileList() {
-  profileListEl.innerHTML = '';
-  if (profiles.length === 0) {
-    const li = document.createElement('li');
-    li.className = 'empty-hint';
-    li.textContent = '저장된 프로필이 없습니다.';
-    profileListEl.appendChild(li);
-    return;
+function serializeNode(node) {
+  if (node.type === 'leaf') {
+    const s = sessions[node.sessionId];
+    return { type: 'leaf', name: s.name, cwd: s.cwd, command: s.command };
   }
-
-  for (const p of profiles) {
-    const li = document.createElement('li');
-    li.className = 'side-item';
-
-    const row1 = document.createElement('div');
-    row1.className = 'row-1';
-
-    const nameSpan = document.createElement('span');
-    nameSpan.className = 'name';
-    nameSpan.textContent = p.name;
-
-    const actions = document.createElement('div');
-    actions.className = 'actions';
-    actions.append(
-      makeMiniBtn('▶', '새 탭으로 실행', async () => {
-        const sessionId = await createSessionRecord({ name: p.name, cwd: p.cwd, command: p.command, tabId: null });
-        const tab = { id: uid(), name: p.name, root: { type: 'leaf', sessionId, parent: null } };
-        sessions[sessionId].tabId = tab.id;
-        tabs.push(tab);
-        rebuildTabDOM(tab);
-        switchToTab(tab.id);
-        renderTabBar();
-        renderSessionList();
-      }),
-      makeMiniBtn('✕', '프로필 삭제', () => {
-        profiles = profiles.filter((x) => x.id !== p.id);
-        persistProfiles();
-        renderProfileList();
+  if (node.type === 'grid') {
+    return {
+      type: 'grid',
+      cols: node.cols,
+      sessions: node.sessionIds.map((id) => {
+        const s = sessions[id];
+        return { name: s.name, cwd: s.cwd, command: s.command };
       })
-    );
-
-    row1.append(nameSpan, actions);
-
-    const cwdSpan = document.createElement('div');
-    cwdSpan.className = 'cwd';
-    cwdSpan.textContent = p.cwd;
-
-    li.append(row1, cwdSpan);
-    profileListEl.appendChild(li);
+    };
   }
+  return { type: 'split', dir: node.dir, sizes: node.sizes, children: node.children.map(serializeNode) };
+}
+
+function serializeState() {
+  return {
+    activeTabIndex: Math.max(0, tabs.findIndex((t) => t.id === activeTabId)),
+    tabs: tabs.map((t) => ({ name: t.name, root: serializeNode(t.root) }))
+  };
+}
+
+let persistScheduled = false;
+function persistLayout() {
+  // Coalesce bursts (e.g. several panes closing at once) into one write.
+  if (persistScheduled) return;
+  persistScheduled = true;
+  setTimeout(() => {
+    persistScheduled = false;
+    ipcRenderer.invoke('state:save', serializeState());
+  }, 200);
+}
+
+async function deserializeNode(node, tabId) {
+  if (node.type === 'leaf') {
+    const id = await createSessionRecord({ name: node.name, cwd: node.cwd, command: node.command, tabId });
+    return { type: 'leaf', sessionId: id, parent: null };
+  }
+  if (node.type === 'grid') {
+    const ids = [];
+    for (const s of node.sessions) {
+      ids.push(await createSessionRecord({ name: s.name, cwd: s.cwd, command: s.command, tabId }));
+    }
+    return { type: 'grid', cols: node.cols, sessionIds: ids, parent: null };
+  }
+  const children = [];
+  for (const child of node.children) children.push(await deserializeNode(child, tabId));
+  const splitNode = { type: 'split', dir: node.dir, sizes: node.sizes, children, parent: null };
+  children.forEach((c) => { c.parent = splitNode; });
+  return splitNode;
+}
+
+async function restoreLastSession() {
+  const state = await ipcRenderer.invoke('state:load');
+  if (!state || !Array.isArray(state.tabs) || state.tabs.length === 0) return false;
+
+  for (const savedTab of state.tabs) {
+    const tabId = uid();
+    const root = await deserializeNode(savedTab.root, tabId);
+    const tab = { id: tabId, name: savedTab.name, root };
+    tabs.push(tab);
+    rebuildTabDOM(tab);
+  }
+  renderTabBar();
+  const activeIdx = clamp(state.activeTabIndex || 0, 0, tabs.length - 1);
+  switchToTab(tabs[activeIdx].id);
+  renderSessionList();
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -679,18 +790,7 @@ ipcRenderer.on('pty:exit', (event, { id, exitCode }) => {
 
 el('btn-new-tab').addEventListener('click', newTab);
 el('btn-empty-new').addEventListener('click', newTab);
-
-el('btn-new-profile').addEventListener('click', async () => {
-  const result = await openSessionModal({
-    title: '새 프로필 저장',
-    defaultName: `프로필 ${profiles.length + 1}`,
-    defaultCwd: homeDir,
-    launch: false,
-    okLabel: '저장'
-  });
-  if (!result) return;
-  saveProfileFrom({ name: result.name, cwd: result.cwd, command: 'claude' });
-});
+el('btn-apply-grid').addEventListener('click', applyGrid);
 
 window.addEventListener('resize', () => {
   if (!activeTabId) return;
@@ -702,7 +802,7 @@ window.addEventListener('resize', () => {
   homeDir = await ipcRenderer.invoke('app:getHome');
   const version = await ipcRenderer.invoke('app:getVersion');
   el('app-version').textContent = `v${version}`;
-  await loadProfiles();
+  await restoreLastSession();
   renderSessionList();
   updateEmptyState();
 })();

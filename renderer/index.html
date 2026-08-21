@@ -17,14 +17,6 @@
         </div>
       </div>
 
-      <div class="sidebar-section">
-        <div class="sidebar-section-title">
-          <span>저장된 프로필</span>
-          <button class="icon-btn" id="btn-new-profile" title="새 프로필 저장">+</button>
-        </div>
-        <ul id="profile-list" class="side-list"></ul>
-      </div>
-
       <div class="sidebar-section grow">
         <div class="sidebar-section-title">
           <span>실행 중 세션</span>
@@ -36,6 +28,12 @@
     <main id="main">
       <div id="tabbar">
         <div id="tabs"></div>
+        <div id="grid-controls" title="현재 탭의 세션들을 격자로 정렬합니다">
+          <input id="grid-cols" type="number" min="1" max="8" value="2" title="가로 칸수" />
+          <span class="grid-x">×</span>
+          <input id="grid-rows" type="number" min="1" max="8" value="1" title="세로 칸수" />
+          <button class="icon-btn" id="btn-apply-grid" title="격자로 정렬">▦</button>
+        </div>
         <button class="icon-btn" id="btn-new-tab" title="새 탭 (새 세션)">＋</button>
       </div>
       <div id="panes-container"></div>
@@ -63,10 +61,6 @@
       <label class="field" id="modal-command-field">
         <span>실행 명령어</span>
         <input id="modal-command" type="text" autocomplete="off" />
-      </label>
-      <label class="field checkbox-row" id="modal-save-row">
-        <input id="modal-save-profile" type="checkbox" />
-        <span>프로필로 저장</span>
       </label>
       <div class="modal-actions">
         <button id="modal-cancel" type="button">취소</button>

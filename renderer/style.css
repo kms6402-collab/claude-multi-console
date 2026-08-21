@@ -258,6 +258,35 @@ html, body {
   color: var(--red);
 }
 
+#grid-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 0 4px;
+}
+
+#grid-controls input[type="number"] {
+  width: 34px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 4px;
+  padding: 4px 2px;
+  font-size: 12px;
+  text-align: center;
+}
+
+#grid-controls input[type="number"]:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+#grid-controls .grid-x {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
 .icon-btn {
   background: var(--bg-2);
   border: 1px solid var(--border);
@@ -316,15 +345,26 @@ html, body {
   z-index: 2;
 }
 
-.resizer.dir-row { width: 4px; cursor: col-resize; }
-.resizer.dir-col { height: 4px; cursor: row-resize; }
+.resizer.dir-row { width: 6px; cursor: col-resize; }
+.resizer.dir-col { height: 6px; cursor: row-resize; }
 
 .resizer:hover, .resizer.active {
   background: var(--accent);
 }
 
+.pane-grid {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  gap: 3px;
+  background: var(--border);
+  grid-auto-rows: 1fr;
+}
+
 .pane-leaf {
   display: flex;
+  flex: 1 1 0%;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
@@ -353,6 +393,18 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pane-name[contenteditable="true"],
+.side-item .name-editable[contenteditable="true"] {
+  outline: none;
+  border-bottom: 1px solid var(--accent);
+  cursor: text;
+}
+
+.side-item .name-tab-suffix {
+  color: var(--text-dim);
+  font-weight: 400;
 }
 
 .pane-header .pane-cwd {
