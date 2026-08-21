@@ -410,6 +410,10 @@ function switchToTab(tabId) {
     const firstSessionId = collectSessionIds(tab.root)[0];
     if (firstSessionId) setFocusedSession(firstSessionId);
   }
+  // Keep the header's cols field showing this tab's actual layout, so typing
+  // in it immediately after switching tabs doesn't silently reuse a number
+  // left over from a different tab.
+  if (tab && tab.root.type === 'grid') el('grid-cols').value = tab.root.cols;
   updateEmptyState();
   renderTabBar();
 }
@@ -587,6 +591,26 @@ function closePane(sessionId) {
 
 function clamp(n, min, max) {
   return Math.min(Math.max(n, min), max);
+}
+
+// Live re-flow: editing the cols/rows fields rearranges whatever sessions
+// the active tab already has, immediately, with no modal and no new
+// sessions created. This is what the header inputs do as you type/spin
+// them; the ▦ button is the separate, heavier action that also creates
+// sessions to fill a grid bigger than what's currently open.
+function relayoutGrid() {
+  if (!activeTabId) return;
+  const tab = tabs.find((t) => t.id === activeTabId);
+  if (!tab) return;
+
+  const existingIds = collectSessionIds(tab.root);
+  if (existingIds.length === 0) return;
+
+  const cols = clamp(parseInt(el('grid-cols').value, 10) || 1, 1, 8);
+  tab.root = { type: 'grid', cols, sessionIds: existingIds, parent: null };
+  rebuildTabDOM(tab);
+  renderSessionList();
+  persistLayout();
 }
 
 async function applyGrid() {
@@ -791,6 +815,8 @@ ipcRenderer.on('pty:exit', (event, { id, exitCode }) => {
 el('btn-new-tab').addEventListener('click', newTab);
 el('btn-empty-new').addEventListener('click', newTab);
 el('btn-apply-grid').addEventListener('click', applyGrid);
+el('grid-cols').addEventListener('input', relayoutGrid);
+el('grid-rows').addEventListener('input', relayoutGrid);
 
 window.addEventListener('resize', () => {
   if (!activeTabId) return;
