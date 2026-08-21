@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>Claude Multi Console</title>
+  <link rel="stylesheet" href="../node_modules/xterm/css/xterm.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <div class="sidebar-header">
+        <span>Claude Multi Console</span>
+        <div class="app-badge">
+          <img src="assets/badge.png" alt="" />
+          <span id="app-version" class="version-tag"></span>
+        </div>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">
+          <span>저장된 프로필</span>
+          <button class="icon-btn" id="btn-new-profile" title="새 프로필 저장">+</button>
+        </div>
+        <ul id="profile-list" class="side-list"></ul>
+      </div>
+
+      <div class="sidebar-section grow">
+        <div class="sidebar-section-title">
+          <span>실행 중 세션</span>
+        </div>
+        <ul id="session-list" class="side-list"></ul>
+      </div>
+    </aside>
+
+    <main id="main">
+      <div id="tabbar">
+        <div id="tabs"></div>
+        <button class="icon-btn" id="btn-new-tab" title="새 탭 (새 세션)">＋</button>
+      </div>
+      <div id="panes-container"></div>
+      <div id="empty-state" class="hidden">
+        <p>실행 중인 세션이 없습니다.</p>
+        <button id="btn-empty-new" class="primary">새 세션 시작</button>
+      </div>
+    </main>
+  </div>
+
+  <div id="modal-overlay" class="hidden">
+    <div id="modal">
+      <h3 id="modal-title">새 세션</h3>
+      <label class="field">
+        <span>이름</span>
+        <input id="modal-name" type="text" autocomplete="off" />
+      </label>
+      <label class="field">
+        <span>작업 디렉토리</span>
+        <div class="row">
+          <input id="modal-cwd" type="text" autocomplete="off" />
+          <button id="modal-browse" type="button">찾아보기</button>
+        </div>
+      </label>
+      <label class="field" id="modal-command-field">
+        <span>실행 명령어</span>
+        <input id="modal-command" type="text" autocomplete="off" />
+      </label>
+      <label class="field checkbox-row" id="modal-save-row">
+        <input id="modal-save-profile" type="checkbox" />
+        <span>프로필로 저장</span>
+      </label>
+      <div class="modal-actions">
+        <button id="modal-cancel" type="button">취소</button>
+        <button id="modal-ok" class="primary" type="button">실행</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>

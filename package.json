@@ -1,0 +1,25 @@
+{
+  "name": "claude-multi-console",
+  "version": "1.0.0",
+  "description": "Claude Code CLI를 여러 세션(탭/분할창)으로 실행하고 관리하는 GUI 멀티 콘솔",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "icon": "node scripts/make-icon.js",
+    "dist": "electron-packager . \"Claude Multi Console\" --platform=win32 --arch=x64 --icon=build/icon.ico --out=release --overwrite --prune --ignore=\"^/release($|/)\" --ignore=\"^/scripts($|/)\""
+  },
+  "dependencies": {
+    "node-pty": "^1.1.0",
+    "xterm": "^5.3.0",
+    "xterm-addon-fit": "^0.8.0"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.0",
+    "electron": "^33.0.0"
+  },
+  "allowScripts": {
+    "electron@33.4.11": true,
+    "node-pty@1.1.0": true
+  }
+}
