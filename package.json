@@ -1,6 +1,6 @@
 {
   "name": "claude-multi-console",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Claude Code CLI를 여러 세션(탭/분할창)으로 실행하고 관리하는 GUI 멀티 콘솔",
   "main": "main.js",
   "private": true,
