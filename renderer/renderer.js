@@ -1,4 +1,4 @@
-const { ipcRenderer } = require('electron');
+const { ipcRenderer, clipboard } = require('electron');
 const { Terminal } = require('xterm');
 const { FitAddon } = require('xterm-addon-fit');
 
@@ -116,8 +116,7 @@ async function createSessionRecord({ name, cwd, command, tabId }) {
   const actionsEl = document.createElement('div');
   actionsEl.className = 'pane-actions';
   actionsEl.append(
-    makeMiniBtn('⬌', '오른쪽으로 분할', () => splitPane(id, 'row')),
-    makeMiniBtn('⬍', '아래로 분할', () => splitPane(id, 'col')),
+    makeMiniBtn('📎', '첨부파일 추가', () => attachFiles(id)),
     makeMiniBtn('✎', '이름 변경', () => startInlineRename(id, nameEl)),
     makeMiniBtn('✕', '세션 종료', () => closePane(id))
   );
@@ -151,6 +150,38 @@ async function createSessionRecord({ name, cwd, command, tabId }) {
     ipcRenderer.send('pty:input', { id, data });
   });
 
+  // Plain-text Ctrl+V already works: xterm's own hidden textarea reads
+  // text/plain off the paste event and feeds it through onData above. What's
+  // missing is (a) Ctrl+C copying the selection instead of sending SIGINT,
+  // (b) pasted *images* (no text/plain form for xterm to grab), and (c)
+  // right-click paste, which most terminal apps support as a convenience.
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.type === 'keydown' && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && term.hasSelection()) {
+      clipboard.writeText(term.getSelection());
+      return false;
+    }
+    return true;
+  });
+
+  hostEl.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    const text = clipboard.readText();
+    if (text) ipcRenderer.send('pty:input', { id, data: text });
+  });
+
+  hostEl.addEventListener('paste', async (e) => {
+    const items = e.clipboardData && e.clipboardData.items;
+    if (!items) return;
+    const imageItem = [...items].find((item) => item.type.startsWith('image/'));
+    if (!imageItem) return; // no image on the clipboard -> let xterm's normal text paste run
+    e.preventDefault();
+    e.stopPropagation();
+    const file = imageItem.getAsFile();
+    const buffer = Buffer.from(await file.arrayBuffer());
+    const savedPath = await ipcRenderer.invoke('attachment:saveImage', buffer);
+    if (savedPath) ipcRenderer.send('pty:input', { id, data: `"${savedPath}"` });
+  }, true);
+
   sessions[id] = {
     name, cwd, command, tabId,
     term, fitAddon, hostEl, headerEl, wrapperEl, cwdEl, nameEl, exitBanner,
@@ -166,6 +197,16 @@ async function createSessionRecord({ name, cwd, command, tabId }) {
   sessions[id].resizeObserver = ro;
 
   return id;
+}
+
+async function attachFiles(id) {
+  const s = sessions[id];
+  if (!s) return;
+  const paths = await ipcRenderer.invoke('dialog:chooseFiles', s.cwd);
+  if (!paths || paths.length === 0) return;
+  const text = paths.map((p) => `"${p}"`).join(' ');
+  ipcRenderer.send('pty:input', { id, data: text });
+  s.term.focus();
 }
 
 function makeMiniBtn(label, title, onClick) {
@@ -484,48 +525,38 @@ function updateEmptyState() {
 }
 
 // ---------------------------------------------------------------------------
-// Split / close pane
+// Add session to current tab / close pane
 // ---------------------------------------------------------------------------
 
-async function splitPane(sessionId, dir) {
-  const s = sessions[sessionId];
-  const tab = tabs.find((t) => t.id === s.tabId);
+// Replaces the old per-pane "split right / split down" buttons: this always
+// grows the ACTIVE tab (the header's ➕ button), while the tabbar's ＋ button
+// stays reserved for creating a brand new tab. Whatever the tab's current
+// layout is (a lone leaf, an old manual split tree, or an existing grid) it
+// gets folded into a grid so repeated clicks just keep adding cells.
+async function addSessionToCurrentTab() {
+  if (!activeTabId) return newTab();
+  const tab = tabs.find((t) => t.id === activeTabId);
   if (!tab) return;
 
+  const existingIds = collectSessionIds(tab.root);
+  const baseCwd = existingIds.length > 0 ? sessions[existingIds[0]].cwd : homeDir;
   const result = await openSessionModal({
-    title: dir === 'row' ? '오른쪽으로 분할' : '아래로 분할',
-    defaultName: `세션 ${Object.keys(sessions).length + 1}`,
-    defaultCwd: s.cwd,
-    defaultCommand: 'claude'
+    title: '현재 탭에 세션 추가',
+    defaultName: `세션 ${existingIds.length + 1}`,
+    defaultCwd: baseCwd,
+    defaultCommand: 'claude',
+    okLabel: '추가'
   });
   if (!result) return;
 
   const newId = await createSessionRecord({ name: result.name, cwd: result.cwd, command: result.command, tabId: tab.id });
 
   if (tab.root.type === 'grid') {
-    // A grid tab has no notion of "split left/right vs up/down" — it's a
-    // flat cell list that CSS grid auto-flows into extra rows, so a split
-    // request from either button just appends one more cell.
     tab.root.sessionIds.push(newId);
-    rebuildTabDOM(tab);
-    renderSessionList();
-    setFocusedSession(newId);
-    persistLayout();
-    return;
-  }
-
-  const oldNode = findNodeBySessionId(tab.root, sessionId);
-  const parent = oldNode.parent;
-  const newLeaf = { type: 'leaf', sessionId: newId, parent: null };
-  const newSplit = { type: 'split', dir, children: [oldNode, newLeaf], sizes: [0.5, 0.5], parent };
-  oldNode.parent = newSplit;
-  newLeaf.parent = newSplit;
-
-  if (parent) {
-    const idx = parent.children.indexOf(oldNode);
-    parent.children[idx] = newSplit;
   } else {
-    tab.root = newSplit;
+    const cols = clamp(parseInt(el('grid-cols').value, 10) || Math.ceil(Math.sqrt(existingIds.length + 1)), 1, 8);
+    tab.root = { type: 'grid', cols, sessionIds: [...existingIds, newId], parent: null };
+    el('grid-cols').value = cols;
   }
 
   rebuildTabDOM(tab);
@@ -814,6 +845,7 @@ ipcRenderer.on('pty:exit', (event, { id, exitCode }) => {
 
 el('btn-new-tab').addEventListener('click', newTab);
 el('btn-empty-new').addEventListener('click', newTab);
+el('btn-add-session').addEventListener('click', addSessionToCurrentTab);
 el('btn-apply-grid').addEventListener('click', applyGrid);
 el('grid-cols').addEventListener('input', relayoutGrid);
 el('grid-rows').addEventListener('input', relayoutGrid);

@@ -18,6 +18,7 @@ function resolveConfigDir() {
   }
 }
 const STATE_FILE = path.join(resolveConfigDir(), 'claude-multi-console.state.json');
+const ATTACH_DIR = path.join(resolveConfigDir(), 'attachments');
 
 /** @type {Map<string, import('node-pty').IPty>} */
 const sessions = new Map();
@@ -106,6 +107,28 @@ ipcMain.handle('dialog:chooseFolder', async (event, defaultPath) => {
   });
   if (result.canceled || result.filePaths.length === 0) return null;
   return result.filePaths[0];
+});
+
+ipcMain.handle('dialog:chooseFiles', async (event, defaultPath) => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openFile', 'multiSelections'],
+    defaultPath: defaultPath || os.homedir()
+  });
+  if (result.canceled || result.filePaths.length === 0) return [];
+  return result.filePaths;
+});
+
+// Clipboard images have no filesystem path, so a pasted image is saved here
+// first and its path is typed into the terminal in place of the image data.
+ipcMain.handle('attachment:saveImage', (event, buffer) => {
+  try {
+    fs.mkdirSync(ATTACH_DIR, { recursive: true });
+    const file = path.join(ATTACH_DIR, `pasted-${Date.now()}.png`);
+    fs.writeFileSync(file, Buffer.from(buffer));
+    return file;
+  } catch (_) {
+    return null;
+  }
 });
 
 ipcMain.handle('state:load', () => {
