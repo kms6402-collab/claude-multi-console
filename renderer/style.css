@@ -258,6 +258,14 @@ html, body {
   color: var(--red);
 }
 
+.tabbar-divider {
+  width: 1px;
+  align-self: stretch;
+  margin: 4px 8px;
+  background: var(--border);
+  flex: none;
+}
+
 #grid-controls {
   display: flex;
   align-items: center;

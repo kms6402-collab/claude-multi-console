@@ -116,7 +116,6 @@ async function createSessionRecord({ name, cwd, command, tabId }) {
   const actionsEl = document.createElement('div');
   actionsEl.className = 'pane-actions';
   actionsEl.append(
-    makeMiniBtn('📎', '첨부파일 추가', () => attachFiles(id)),
     makeMiniBtn('✎', '이름 변경', () => startInlineRename(id, nameEl)),
     makeMiniBtn('✕', '세션 종료', () => closePane(id))
   );
@@ -172,14 +171,20 @@ async function createSessionRecord({ name, cwd, command, tabId }) {
   hostEl.addEventListener('paste', async (e) => {
     const items = e.clipboardData && e.clipboardData.items;
     if (!items) return;
-    const imageItem = [...items].find((item) => item.type.startsWith('image/'));
-    if (!imageItem) return; // no image on the clipboard -> let xterm's normal text paste run
+    const fileItem = [...items].find((item) => item.kind === 'file');
+    if (!fileItem) return; // plain text (or nothing) on the clipboard -> let xterm's normal text paste run
     e.preventDefault();
     e.stopPropagation();
-    const file = imageItem.getAsFile();
-    const buffer = Buffer.from(await file.arrayBuffer());
-    const savedPath = await ipcRenderer.invoke('attachment:saveImage', buffer);
-    if (savedPath) ipcRenderer.send('pty:input', { id, data: `"${savedPath}"` });
+    const file = fileItem.getAsFile();
+    // A file copied from Explorer keeps its real path here (an Electron
+    // extension to the File object); a raw screenshot bitmap from the
+    // clipboard has no backing file, so it has to be saved out first.
+    let insertPath = file.path;
+    if (!insertPath) {
+      const buffer = Buffer.from(await file.arrayBuffer());
+      insertPath = await ipcRenderer.invoke('attachment:saveImage', buffer);
+    }
+    if (insertPath) ipcRenderer.send('pty:input', { id, data: `"${insertPath}"` });
   }, true);
 
   sessions[id] = {
@@ -197,16 +202,6 @@ async function createSessionRecord({ name, cwd, command, tabId }) {
   sessions[id].resizeObserver = ro;
 
   return id;
-}
-
-async function attachFiles(id) {
-  const s = sessions[id];
-  if (!s) return;
-  const paths = await ipcRenderer.invoke('dialog:chooseFiles', s.cwd);
-  if (!paths || paths.length === 0) return;
-  const text = paths.map((p) => `"${p}"`).join(' ');
-  ipcRenderer.send('pty:input', { id, data: text });
-  s.term.focus();
 }
 
 function makeMiniBtn(label, title, onClick) {
