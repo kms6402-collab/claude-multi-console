@@ -16,12 +16,24 @@
           <span id="app-version" class="version-tag"></span>
         </div>
       </div>
+      <button id="update-banner" class="hidden" type="button"></button>
 
       <div class="sidebar-section grow">
         <div class="sidebar-section-title">
           <span>실행 중 세션</span>
         </div>
         <ul id="session-list" class="side-list"></ul>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">
+          <span>프리셋 명령어</span>
+        </div>
+        <div id="preset-chips" class="preset-chips"></div>
+        <div class="preset-add-row">
+          <input id="preset-input" type="text" placeholder="새 프리셋 명령어..." autocomplete="off" />
+          <button id="btn-add-preset" class="icon-btn" title="프리셋 추가">＋</button>
+        </div>
       </div>
     </aside>
 
@@ -42,6 +54,12 @@
       <div id="empty-state" class="hidden">
         <p>실행 중인 세션이 없습니다.</p>
         <button id="btn-empty-new" class="primary">새 세션 시작</button>
+      </div>
+      <div id="search-bar" class="hidden">
+        <input id="search-input" type="text" placeholder="검색..." autocomplete="off" />
+        <button id="search-prev" class="mini-btn" title="이전 (Shift+Enter)">↑</button>
+        <button id="search-next" class="mini-btn" title="다음 (Enter)">↓</button>
+        <button id="search-close" class="mini-btn" title="닫기 (Esc)">✕</button>
       </div>
     </main>
   </div>

@@ -1,6 +1,7 @@
-const { ipcRenderer, clipboard } = require('electron');
+const { ipcRenderer, clipboard, shell } = require('electron');
 const { Terminal } = require('xterm');
 const { FitAddon } = require('xterm-addon-fit');
+const { SearchAddon } = require('xterm-addon-search');
 
 // ---------------------------------------------------------------------------
 // State
@@ -21,6 +22,13 @@ const sessions = {};
 
 let homeDir = 'C:\\';
 let focusedSessionId = null;
+
+// Fixed swatch palette for per-session color labels — chosen to read clearly
+// against the app's near-black terminal background.
+const COLOR_PALETTE = ['#e2555a', '#e2a13f', '#e2d94a', '#4caf6d', '#4ac9c2', '#6c8cff', '#a670e2', '#e270b8'];
+
+/** @type {string[]} */
+let presets = [];
 
 const el = (id) => document.getElementById(id);
 
@@ -95,7 +103,7 @@ function openSessionModal({ title, defaultName, defaultCwd, defaultCommand, okLa
 // Session (pty + terminal) lifecycle
 // ---------------------------------------------------------------------------
 
-async function createSessionRecord({ name, cwd, command, tabId }) {
+async function createSessionRecord({ name, cwd, command, color, tabId }) {
   const id = uid();
 
   const wrapperEl = document.createElement('div');
@@ -104,6 +112,8 @@ async function createSessionRecord({ name, cwd, command, tabId }) {
 
   const headerEl = document.createElement('div');
   headerEl.className = 'pane-header';
+
+  const colorDotEl = makeColorDot(id);
 
   const nameEl = document.createElement('span');
   nameEl.className = 'pane-name';
@@ -116,11 +126,12 @@ async function createSessionRecord({ name, cwd, command, tabId }) {
   const actionsEl = document.createElement('div');
   actionsEl.className = 'pane-actions';
   actionsEl.append(
+    makeMiniBtn('⬇', '로그 내보내기', () => exportSessionLog(id)),
     makeMiniBtn('✎', '이름 변경', () => startInlineRename(id, nameEl)),
     makeMiniBtn('✕', '세션 종료', () => closePane(id))
   );
 
-  headerEl.append(nameEl, cwdEl, actionsEl);
+  headerEl.append(colorDotEl, nameEl, cwdEl, actionsEl);
 
   const hostEl = document.createElement('div');
   hostEl.className = 'terminal-host';
@@ -143,6 +154,8 @@ async function createSessionRecord({ name, cwd, command, tabId }) {
   });
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
+  const searchAddon = new SearchAddon();
+  term.loadAddon(searchAddon);
   term.open(hostEl);
 
   term.onData((data) => {
@@ -157,6 +170,10 @@ async function createSessionRecord({ name, cwd, command, tabId }) {
   term.attachCustomKeyEventHandler((e) => {
     if (e.type === 'keydown' && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && term.hasSelection()) {
       clipboard.writeText(term.getSelection());
+      return false;
+    }
+    if (e.type === 'keydown' && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      openSearchBar();
       return false;
     }
     return true;
@@ -188,14 +205,15 @@ async function createSessionRecord({ name, cwd, command, tabId }) {
   }, true);
 
   sessions[id] = {
-    name, cwd, command, tabId,
-    term, fitAddon, hostEl, headerEl, wrapperEl, cwdEl, nameEl, exitBanner,
+    name, cwd, command, tabId, color: color || null,
+    term, fitAddon, searchAddon, hostEl, headerEl, wrapperEl, cwdEl, nameEl, colorDotEl, exitBanner,
     exited: false
   };
+  applySessionColorUI(id);
 
   fitAddon.fit();
   const dims = { cols: term.cols, rows: term.rows };
-  await ipcRenderer.invoke('pty:create', { id, cwd, cols: dims.cols, rows: dims.rows, command });
+  await ipcRenderer.invoke('pty:create', { id, cwd, cols: dims.cols, rows: dims.rows, command, name });
 
   const ro = new ResizeObserver(() => scheduleFit(id));
   ro.observe(hostEl);
@@ -211,6 +229,145 @@ function makeMiniBtn(label, title, onClick) {
   b.title = title;
   b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
   return b;
+}
+
+// ---------------------------------------------------------------------------
+// Per-session color labels
+// ---------------------------------------------------------------------------
+
+function makeColorDot(id) {
+  const dot = document.createElement('button');
+  dot.type = 'button';
+  dot.className = 'color-dot';
+  dot.title = '색상 라벨';
+  dot.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleColorPicker(id, dot);
+  });
+  return dot;
+}
+
+function applySessionColorUI(id) {
+  const s = sessions[id];
+  if (!s) return;
+  if (s.colorDotEl) s.colorDotEl.style.background = s.color || 'transparent';
+  s.headerEl.style.borderLeft = s.color ? `3px solid ${s.color}` : '';
+}
+
+function setSessionColor(id, color) {
+  const s = sessions[id];
+  if (!s) return;
+  s.color = color || null;
+  applySessionColorUI(id);
+  renderSessionList();
+  persistLayout();
+}
+
+let openColorPopupEl = null;
+let onDocMouseDownForColorPopup = null;
+
+function closeColorPopup() {
+  if (!openColorPopupEl) return;
+  openColorPopupEl.remove();
+  openColorPopupEl = null;
+  if (onDocMouseDownForColorPopup) {
+    document.removeEventListener('mousedown', onDocMouseDownForColorPopup, true);
+    onDocMouseDownForColorPopup = null;
+  }
+}
+
+function toggleColorPicker(id, anchorEl) {
+  if (openColorPopupEl) {
+    closeColorPopup();
+    return;
+  }
+  const popup = document.createElement('div');
+  popup.className = 'color-popup';
+  const rect = anchorEl.getBoundingClientRect();
+  popup.style.top = `${rect.bottom + 4}px`;
+  popup.style.left = `${rect.left}px`;
+
+  COLOR_PALETTE.forEach((c) => {
+    const sw = document.createElement('button');
+    sw.type = 'button';
+    sw.className = 'color-swatch';
+    sw.style.background = c;
+    sw.title = c;
+    sw.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setSessionColor(id, c);
+      closeColorPopup();
+    });
+    popup.appendChild(sw);
+  });
+
+  const clearBtn = document.createElement('button');
+  clearBtn.type = 'button';
+  clearBtn.className = 'color-swatch clear';
+  clearBtn.title = '색상 지우기';
+  clearBtn.textContent = '✕';
+  clearBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setSessionColor(id, null);
+    closeColorPopup();
+  });
+  popup.appendChild(clearBtn);
+
+  document.body.appendChild(popup);
+  openColorPopupEl = popup;
+  onDocMouseDownForColorPopup = (e) => {
+    if (openColorPopupEl && !openColorPopupEl.contains(e.target) && e.target !== anchorEl) closeColorPopup();
+  };
+  // Deferred so the click that opened the popup doesn't immediately close it.
+  setTimeout(() => document.addEventListener('mousedown', onDocMouseDownForColorPopup, true), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Session output export
+// ---------------------------------------------------------------------------
+
+async function exportSessionLog(id) {
+  const s = sessions[id];
+  if (!s) return;
+  const buf = s.term.buffer.active;
+  const lines = [];
+  for (let i = 0; i < buf.length; i++) {
+    const line = buf.getLine(i);
+    lines.push(line ? line.translateToString(true) : '');
+  }
+  const content = lines.join('\n');
+  await ipcRenderer.invoke('dialog:saveTextFile', { defaultName: `${s.name}.txt`, content });
+}
+
+// ---------------------------------------------------------------------------
+// In-terminal search (Ctrl+F)
+// ---------------------------------------------------------------------------
+
+function openSearchBar() {
+  if (!focusedSessionId || !sessions[focusedSessionId]) return;
+  const searchBarEl = el('search-bar');
+  const searchInputEl = el('search-input');
+  searchBarEl.classList.remove('hidden');
+  searchInputEl.focus();
+  searchInputEl.select();
+}
+
+function closeSearchBar() {
+  el('search-bar').classList.add('hidden');
+  const s = sessions[focusedSessionId];
+  if (s) s.term.focus();
+}
+
+function searchNext() {
+  const s = sessions[focusedSessionId];
+  if (!s) return;
+  s.searchAddon.findNext(el('search-input').value);
+}
+
+function searchPrev() {
+  const s = sessions[focusedSessionId];
+  if (!s) return;
+  s.searchAddon.findPrevious(el('search-input').value);
 }
 
 let fitQueue = new Set();
@@ -705,6 +862,10 @@ function renderSessionList() {
     const dot = document.createElement('span');
     dot.className = 'status-dot ' + (s.exited ? 'exited' : 'running');
 
+    const colorDot = document.createElement('span');
+    colorDot.className = 'color-dot-side' + (s.color ? '' : ' empty');
+    if (s.color) colorDot.style.background = s.color;
+
     const nameWrap = document.createElement('span');
     nameWrap.className = 'name';
 
@@ -725,7 +886,7 @@ function renderSessionList() {
       makeMiniBtn('✕', '종료', () => closePane(id))
     );
 
-    row1.append(dot, nameWrap, actions);
+    row1.append(dot, colorDot, nameWrap, actions);
 
     const cwdSpan = document.createElement('div');
     cwdSpan.className = 'cwd';
@@ -742,6 +903,62 @@ function renderSessionList() {
 }
 
 // ---------------------------------------------------------------------------
+// Command presets — small user-editable chips that type (not submit) a
+// saved command string into the focused session.
+// ---------------------------------------------------------------------------
+
+function renderPresets() {
+  const chipsEl = el('preset-chips');
+  chipsEl.innerHTML = '';
+  if (presets.length === 0) {
+    const hint = document.createElement('div');
+    hint.className = 'empty-hint';
+    hint.textContent = '프리셋이 없습니다.';
+    chipsEl.appendChild(hint);
+    return;
+  }
+
+  presets.forEach((text, idx) => {
+    const chip = document.createElement('div');
+    chip.className = 'preset-chip';
+
+    const label = document.createElement('span');
+    label.className = 'preset-chip-label';
+    label.textContent = text;
+    label.title = text;
+    label.addEventListener('click', () => {
+      if (!focusedSessionId || !sessions[focusedSessionId]) return;
+      ipcRenderer.send('pty:input', { id: focusedSessionId, data: text });
+      sessions[focusedSessionId].term.focus();
+    });
+
+    const removeBtn = document.createElement('button');
+    removeBtn.className = 'preset-chip-remove';
+    removeBtn.textContent = '✕';
+    removeBtn.title = '프리셋 삭제';
+    removeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      presets.splice(idx, 1);
+      renderPresets();
+      persistLayout();
+    });
+
+    chip.append(label, removeBtn);
+    chipsEl.appendChild(chip);
+  });
+}
+
+function addPresetFromInput() {
+  const input = el('preset-input');
+  const text = input.value.trim();
+  if (!text) return;
+  presets.push(text);
+  input.value = '';
+  renderPresets();
+  persistLayout();
+}
+
+// ---------------------------------------------------------------------------
 // Layout persistence — remembers the last session so it comes back on the
 // next launch. Session identity (the live pty) can't survive a restart, so
 // what's saved is a recipe (name/cwd/command per pane, plus the tree shape)
@@ -751,7 +968,7 @@ function renderSessionList() {
 function serializeNode(node) {
   if (node.type === 'leaf') {
     const s = sessions[node.sessionId];
-    return { type: 'leaf', name: s.name, cwd: s.cwd, command: s.command };
+    return { type: 'leaf', name: s.name, cwd: s.cwd, command: s.command, color: s.color || null };
   }
   if (node.type === 'grid') {
     return {
@@ -759,7 +976,7 @@ function serializeNode(node) {
       cols: node.cols,
       sessions: node.sessionIds.map((id) => {
         const s = sessions[id];
-        return { name: s.name, cwd: s.cwd, command: s.command };
+        return { name: s.name, cwd: s.cwd, command: s.command, color: s.color || null };
       })
     };
   }
@@ -769,7 +986,8 @@ function serializeNode(node) {
 function serializeState() {
   return {
     activeTabIndex: Math.max(0, tabs.findIndex((t) => t.id === activeTabId)),
-    tabs: tabs.map((t) => ({ name: t.name, root: serializeNode(t.root) }))
+    tabs: tabs.map((t) => ({ name: t.name, root: serializeNode(t.root) })),
+    presets: presets.slice()
   };
 }
 
@@ -786,13 +1004,13 @@ function persistLayout() {
 
 async function deserializeNode(node, tabId) {
   if (node.type === 'leaf') {
-    const id = await createSessionRecord({ name: node.name, cwd: node.cwd, command: node.command, tabId });
+    const id = await createSessionRecord({ name: node.name, cwd: node.cwd, command: node.command, color: node.color, tabId });
     return { type: 'leaf', sessionId: id, parent: null };
   }
   if (node.type === 'grid') {
     const ids = [];
     for (const s of node.sessions) {
-      ids.push(await createSessionRecord({ name: s.name, cwd: s.cwd, command: s.command, tabId }));
+      ids.push(await createSessionRecord({ name: s.name, cwd: s.cwd, command: s.command, color: s.color, tabId }));
     }
     return { type: 'grid', cols: node.cols, sessionIds: ids, parent: null };
   }
@@ -805,7 +1023,12 @@ async function deserializeNode(node, tabId) {
 
 async function restoreLastSession() {
   const state = await ipcRenderer.invoke('state:load');
-  if (!state || !Array.isArray(state.tabs) || state.tabs.length === 0) return false;
+  if (!state) return false;
+
+  presets = Array.isArray(state.presets) ? state.presets : [];
+  renderPresets();
+
+  if (!Array.isArray(state.tabs) || state.tabs.length === 0) return false;
 
   for (const savedTab of state.tabs) {
     const tabId = uid();
@@ -845,6 +1068,24 @@ el('btn-apply-grid').addEventListener('click', applyGrid);
 el('grid-cols').addEventListener('input', relayoutGrid);
 el('grid-rows').addEventListener('input', relayoutGrid);
 
+el('search-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    if (e.shiftKey) searchPrev(); else searchNext();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    closeSearchBar();
+  }
+});
+el('search-next').addEventListener('click', searchNext);
+el('search-prev').addEventListener('click', searchPrev);
+el('search-close').addEventListener('click', closeSearchBar);
+
+el('btn-add-preset').addEventListener('click', addPresetFromInput);
+el('preset-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); addPresetFromInput(); }
+});
+
 window.addEventListener('resize', () => {
   if (!activeTabId) return;
   const tab = tabs.find((t) => t.id === activeTabId);
@@ -857,5 +1098,14 @@ window.addEventListener('resize', () => {
   el('app-version').textContent = `v${version}`;
   await restoreLastSession();
   renderSessionList();
+  renderPresets();
   updateEmptyState();
+
+  const update = await ipcRenderer.invoke('app:checkUpdate');
+  if (update && update.hasUpdate) {
+    const banner = el('update-banner');
+    banner.textContent = `새 버전 v${update.latestVersion} 사용 가능 — 클릭하여 다운로드`;
+    banner.classList.remove('hidden');
+    banner.addEventListener('click', () => shell.openExternal(update.url));
+  }
 })();
