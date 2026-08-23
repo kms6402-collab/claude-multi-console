@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const https = require('https');
+const { execFile } = require('child_process');
 const pty = require('node-pty');
 
 // Portable config: settings live next to the executable (or the project
@@ -193,6 +194,107 @@ ipcMain.handle('app:checkUpdate', async () => {
   } catch (_) {
     return fallback;
   }
+});
+
+// Claude Code CLI writes every session's transcript (including per-message
+// token usage) to ~/.claude/projects/**/*.jsonl regardless of which project
+// directory a session runs in, so scanning that whole tree gives account-wide
+// usage rather than just this app's own sessions. A resumed/compacted session
+// can be re-written into a new file carrying its older messages along with
+// it, so the same message can appear more than once across files; dedupe by
+// message id + requestId (ccusage-style) to avoid double counting.
+function collectJsonlFiles(dir, cutoffMs, out) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (_) {
+    return;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      collectJsonlFiles(full, cutoffMs, out);
+    } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+      let mtimeMs;
+      try {
+        mtimeMs = fs.statSync(full).mtimeMs;
+      } catch (_) {
+        continue;
+      }
+      if (mtimeMs >= cutoffMs) out.push(full);
+    }
+  }
+}
+
+ipcMain.handle('usage:getStats', () => {
+  const fallback = { today: 0, week: 0 };
+  try {
+    const projectsDir = path.join(os.homedir(), '.claude', 'projects');
+    const now = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
+    const todayStart = now - dayMs;
+    const weekStart = now - 7 * dayMs;
+
+    const files = [];
+    collectJsonlFiles(projectsDir, weekStart, files);
+
+    const seen = new Set();
+    let today = 0;
+    let week = 0;
+
+    for (const file of files) {
+      let content;
+      try {
+        content = fs.readFileSync(file, 'utf-8');
+      } catch (_) {
+        continue;
+      }
+      for (const line of content.split('\n')) {
+        if (!line) continue;
+        let entry;
+        try {
+          entry = JSON.parse(line);
+        } catch (_) {
+          continue;
+        }
+        const usage = entry?.message?.usage;
+        if (!usage) continue;
+        const ts = entry.timestamp ? Date.parse(entry.timestamp) : NaN;
+        if (Number.isNaN(ts) || ts < weekStart) continue;
+
+        const dedupeKey = `${entry.message.id || ''}:${entry.requestId || ''}`;
+        if (dedupeKey !== ':') {
+          if (seen.has(dedupeKey)) continue;
+          seen.add(dedupeKey);
+        }
+
+        const total = (usage.input_tokens || 0) + (usage.output_tokens || 0) +
+          (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0);
+
+        week += total;
+        if (ts >= todayStart) today += total;
+      }
+    }
+
+    return { today, week };
+  } catch (_) {
+    return fallback;
+  }
+});
+
+// `claude auth status --text` is the CLI's own sanctioned way to surface the
+// signed-in plan without touching ~/.claude/.credentials.json directly.
+// Anthropic doesn't publish an exact token quota per plan anywhere the CLI
+// or local files expose, so this only returns the plan label — the renderer
+// pairs it with a user-set target rather than a fabricated official cap.
+ipcMain.handle('account:getPlanInfo', () => {
+  return new Promise((resolve) => {
+    execFile('claude', ['auth', 'status', '--text'], { timeout: 5000, windowsHide: true, shell: true }, (err, stdout) => {
+      if (err || !stdout) return resolve({ plan: null });
+      const match = stdout.match(/Login method:\s*(.+)/i);
+      resolve({ plan: match ? match[1].trim() : null });
+    });
+  });
 });
 
 ipcMain.handle('dialog:chooseFolder', async (event, defaultPath) => {

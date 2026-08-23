@@ -68,6 +68,17 @@ function findCsc() {
 }
 
 function launcherSource(appVersion) {
+  // Each version extracts into its own subfolder rather than wiping and
+  // reusing one shared folder. Wiping-in-place turned out to be unreliable:
+  // if the previously installed version is still running (very plausible
+  // now that the app minimizes to tray instead of quitting), Windows won't
+  // let a locked exe/asar be deleted or overwritten, and the "upgrade"
+  // fails outright with nothing launched. A fresh, never-before-used folder
+  // has no locks to fight. The one-time cost is old version folders lying
+  // around, so a leftover one is opportunistically (best-effort) deleted
+  // whenever it's not locked; the saved session state is carried forward
+  // by copying it into the new folder rather than sharing it in place, so
+  // main.js's normal "state lives next to the exe" logic needs no changes.
   return `using System;
 using System.Diagnostics;
 using System.IO;
@@ -78,43 +89,71 @@ class Launcher {
     static int Main(string[] args) {
         try {
             string appVersion = "${appVersion}";
-            string root = Path.Combine(
+            string baseDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "ClaudeMultiConsole");
-            Directory.CreateDirectory(root);
-            string versionMarker = Path.Combine(root, ".version");
-            string exePath = Path.Combine(root, "${APP_NAME}.exe");
-            string stateFile = Path.Combine(root, "claude-multi-console.state.json");
+            Directory.CreateDirectory(baseDir);
+            string versionDir = Path.Combine(baseDir, "v" + appVersion);
+            string exePath = Path.Combine(versionDir, "${APP_NAME}.exe");
 
-            bool needsExtract = !File.Exists(exePath)
-                || !File.Exists(versionMarker)
-                || File.ReadAllText(versionMarker).Trim() != appVersion;
-
-            if (needsExtract) {
-                // Keep the saved session/tab layout across version upgrades:
-                // everything else in the extraction dir gets wiped and
-                // replaced, but the state file is preserved around that.
-                string savedState = File.Exists(stateFile) ? File.ReadAllText(stateFile) : null;
-
-                foreach (var entryPath in Directory.GetFileSystemEntries(root)) {
-                    try {
-                        if (File.Exists(entryPath)) File.Delete(entryPath);
-                        else Directory.Delete(entryPath, true);
-                    } catch { }
+            if (!File.Exists(exePath)) {
+                // A folder from a previous failed/partial extraction attempt at
+                // this same version has no running process yet, so it's always
+                // safe to clear before retrying.
+                if (Directory.Exists(versionDir)) {
+                    try { Directory.Delete(versionDir, true); } catch { }
                 }
+                Directory.CreateDirectory(versionDir);
 
                 var asm = Assembly.GetExecutingAssembly();
                 using (var stream = asm.GetManifestResourceStream("app.zip"))
                 using (var archive = new ZipArchive(stream, ZipArchiveMode.Read)) {
-                    archive.ExtractToDirectory(root);
+                    archive.ExtractToDirectory(versionDir);
                 }
 
-                if (savedState != null) File.WriteAllText(stateFile, savedState);
-                File.WriteAllText(versionMarker, appVersion);
+                try {
+                    string newStateFile = Path.Combine(versionDir, "claude-multi-console.state.json");
+                    string latestOldState = null;
+                    DateTime latestTime = DateTime.MinValue;
+                    foreach (var dir in Directory.GetDirectories(baseDir, "v*")) {
+                        if (string.Equals(dir, versionDir, StringComparison.OrdinalIgnoreCase)) continue;
+                        string candidate = Path.Combine(dir, "claude-multi-console.state.json");
+                        if (File.Exists(candidate)) {
+                            DateTime t = File.GetLastWriteTimeUtc(candidate);
+                            if (t > latestTime) { latestTime = t; latestOldState = candidate; }
+                        }
+                    }
+                    // Pre-versioning installs (v1.3.1 and earlier) kept their state file
+                    // directly under baseDir instead of a "v*" subfolder — check there too
+                    // so upgrading from one of those doesn't drop the user's saved sessions.
+                    string legacyState = Path.Combine(baseDir, "claude-multi-console.state.json");
+                    if (File.Exists(legacyState)) {
+                        DateTime t = File.GetLastWriteTimeUtc(legacyState);
+                        if (t > latestTime) { latestTime = t; latestOldState = legacyState; }
+                    }
+                    if (latestOldState != null) File.Copy(latestOldState, newStateFile, true);
+                } catch { }
+            }
+
+            foreach (var dir in Directory.GetDirectories(baseDir, "v*")) {
+                if (string.Equals(dir, versionDir, StringComparison.OrdinalIgnoreCase)) continue;
+                try { Directory.Delete(dir, true); } catch { }
+            }
+
+            // Best-effort cleanup of a pre-versioning (v1.3.1 and earlier) flat
+            // install's leftovers, now that its state has been migrated above.
+            // Every "v*" subfolder is skipped; everything else directly under
+            // baseDir is old-scheme debris (its exe, resources, state file, ...).
+            foreach (var dir in Directory.GetDirectories(baseDir)) {
+                if (Path.GetFileName(dir).StartsWith("v", StringComparison.OrdinalIgnoreCase)) continue;
+                try { Directory.Delete(dir, true); } catch { }
+            }
+            foreach (var file in Directory.GetFiles(baseDir)) {
+                try { File.Delete(file); } catch { }
             }
 
             var psi = new ProcessStartInfo(exePath, string.Join(" ", args)) {
-                WorkingDirectory = root,
+                WorkingDirectory = versionDir,
                 UseShellExecute = true
             };
             Process.Start(psi);

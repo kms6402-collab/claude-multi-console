@@ -127,6 +127,7 @@ async function createSessionRecord({ name, cwd, command, color, tabId }) {
   actionsEl.className = 'pane-actions';
   actionsEl.append(
     makeMiniBtn('⬇', '로그 내보내기', () => exportSessionLog(id)),
+    makeMiniBtn('➕', '현재 탭에 세션 추가', () => addSessionToCurrentTab()),
     makeMiniBtn('✎', '이름 변경', () => startInlineRename(id, nameEl)),
     makeMiniBtn('✕', '세션 종료', () => closePane(id))
   );
@@ -162,11 +163,6 @@ async function createSessionRecord({ name, cwd, command, color, tabId }) {
     ipcRenderer.send('pty:input', { id, data });
   });
 
-  // Plain-text Ctrl+V already works: xterm's own hidden textarea reads
-  // text/plain off the paste event and feeds it through onData above. What's
-  // missing is (a) Ctrl+C copying the selection instead of sending SIGINT,
-  // (b) pasted *images* (no text/plain form for xterm to grab), and (c)
-  // right-click paste, which most terminal apps support as a convenience.
   term.attachCustomKeyEventHandler((e) => {
     if (e.type === 'keydown' && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && term.hasSelection()) {
       clipboard.writeText(term.getSelection());
@@ -185,23 +181,56 @@ async function createSessionRecord({ name, cwd, command, color, tabId }) {
     if (text) ipcRenderer.send('pty:input', { id, data: text });
   });
 
+  // Handled explicitly end-to-end (not left to xterm's own textarea paste
+  // handling — it binds the *same* handler to both the textarea and its
+  // wrapper element, so without stopPropagation() here a single paste can
+  // reach xterm's own handling too) so both the text and file/image cases
+  // are guaranteed to work the same way right-click paste does, via pty:input.
+  //
+  // Two defensive extras, both aimed at real (non-synthetic) Windows paste
+  // reports of it "sometimes not pasting" or "sometimes pasting twice":
+  //  - e.clipboardData.getData('text/plain') has been observed to come back
+  //    empty even though the OS clipboard clearly has text (seen right after
+  //    certain apps write the clipboard, or over RDP). Electron's clipboard
+  //    module reads the OS clipboard directly and doesn't share that gap, so
+  //    it's used as a fallback instead of silently pasting nothing.
+  //  - a short per-session dedupe window guards against the same text
+  //    landing twice from one physical paste (e.g. a stray extra 'paste'
+  //    dispatch some Windows clipboard managers / IME setups are known to
+  //    produce), without blocking a genuine intentional repeat paste.
+  let lastPaste = null;
   hostEl.addEventListener('paste', async (e) => {
-    const items = e.clipboardData && e.clipboardData.items;
-    if (!items) return;
-    const fileItem = [...items].find((item) => item.kind === 'file');
-    if (!fileItem) return; // plain text (or nothing) on the clipboard -> let xterm's normal text paste run
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const fileItem = cd.items && [...cd.items].find((item) => item.kind === 'file');
+
+    if (fileItem) {
+      e.preventDefault();
+      e.stopPropagation();
+      const file = fileItem.getAsFile();
+      // A file copied from Explorer keeps its real path here (an Electron
+      // extension to the File object); a raw screenshot bitmap from the
+      // clipboard has no backing file, so it has to be saved out first.
+      let insertPath = file.path;
+      if (!insertPath) {
+        const buffer = Buffer.from(await file.arrayBuffer());
+        insertPath = await ipcRenderer.invoke('attachment:saveImage', buffer);
+      }
+      if (insertPath) ipcRenderer.send('pty:input', { id, data: `"${insertPath}"` });
+      return;
+    }
+
     e.preventDefault();
     e.stopPropagation();
-    const file = fileItem.getAsFile();
-    // A file copied from Explorer keeps its real path here (an Electron
-    // extension to the File object); a raw screenshot bitmap from the
-    // clipboard has no backing file, so it has to be saved out first.
-    let insertPath = file.path;
-    if (!insertPath) {
-      const buffer = Buffer.from(await file.arrayBuffer());
-      insertPath = await ipcRenderer.invoke('attachment:saveImage', buffer);
-    }
-    if (insertPath) ipcRenderer.send('pty:input', { id, data: `"${insertPath}"` });
+
+    const text = cd.getData('text/plain') || cd.getData('text') || clipboard.readText();
+    if (!text) return;
+
+    const now = Date.now();
+    if (lastPaste && lastPaste.text === text && now - lastPaste.time < 250) return;
+    lastPaste = { text, time: now };
+
+    ipcRenderer.send('pty:input', { id, data: text });
   }, true);
 
   sessions[id] = {
@@ -337,6 +366,59 @@ async function exportSessionLog(id) {
   }
   const content = lines.join('\n');
   await ipcRenderer.invoke('dialog:saveTextFile', { defaultName: `${s.name}.txt`, content });
+}
+
+// ---------------------------------------------------------------------------
+// Token usage (오늘 / 이번 주), read from ~/.claude/projects/**/*.jsonl.
+// Anthropic doesn't expose an official per-plan token cap through the CLI or
+// any local file, so the "max"/% bar is measured against a user-set target
+// rather than a fabricated official limit — usageTargets is persisted
+// alongside the rest of the layout (see serializeState/restoreLastSession).
+// ---------------------------------------------------------------------------
+
+let usageTargets = { today: 50_000_000, week: 300_000_000 };
+
+function formatTokenCount(n) {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
+}
+
+function updateUsageBar(key, used) {
+  const target = usageTargets[key] || 1;
+  const pct = Math.min(100, Math.round((used / target) * 100));
+  const fill = el(`usage-${key}-fill`);
+  fill.style.width = `${Math.min(100, pct)}%`;
+  fill.classList.toggle('warn', pct >= 80 && pct < 100);
+  fill.classList.toggle('over', pct >= 100);
+  const realPct = target > 0 ? Math.round((used / target) * 100) : 0;
+  el(`usage-${key}-sub`).textContent =
+    `${formatTokenCount(used)} / ${formatTokenCount(target)} (${realPct}%)`;
+}
+
+async function refreshUsageStats() {
+  const [stats, planInfo] = await Promise.all([
+    ipcRenderer.invoke('usage:getStats'),
+    ipcRenderer.invoke('account:getPlanInfo')
+  ]);
+  if (stats) {
+    el('usage-today').textContent = formatTokenCount(stats.today);
+    el('usage-week').textContent = formatTokenCount(stats.week);
+    updateUsageBar('today', stats.today);
+    updateUsageBar('week', stats.week);
+  }
+  el('usage-plan').textContent = (planInfo && planInfo.plan) || '알 수 없음';
+}
+
+function editUsageTarget(key, label) {
+  const current = usageTargets[key] || 0;
+  const input = window.prompt(`${label} 목표 사용량 (토큰 수)을 입력하세요.\nAnthropic이 공식 한도를 제공하지 않아 직접 설정한 기준치입니다.`, String(current));
+  if (input === null) return;
+  const n = Number(input.replace(/[, ]/g, ''));
+  if (!Number.isFinite(n) || n <= 0) return;
+  usageTargets[key] = Math.round(n);
+  persistLayout();
+  refreshUsageStats();
 }
 
 // ---------------------------------------------------------------------------
@@ -680,11 +762,13 @@ function updateEmptyState() {
 // Add session to current tab / close pane
 // ---------------------------------------------------------------------------
 
-// Replaces the old per-pane "split right / split down" buttons: this always
-// grows the ACTIVE tab (the header's ➕ button), while the tabbar's ＋ button
-// stays reserved for creating a brand new tab. Whatever the tab's current
-// layout is (a lone leaf, an old manual split tree, or an existing grid) it
-// gets folded into a grid so repeated clicks just keep adding cells.
+// Replaces the old per-pane "split right / split down" buttons: each pane's
+// ➕ button always grows the ACTIVE tab, while the tabbar's ＋ button stays
+// reserved for creating a brand new tab — kept as two clearly different
+// controls (one lives in the pane header, the other in the tabbar) instead
+// of two similar-looking icons sitting side by side. Whatever the tab's
+// current layout is (a lone leaf, an old manual split tree, or an existing
+// grid) it gets folded into a grid so repeated clicks just keep adding cells.
 async function addSessionToCurrentTab() {
   if (!activeTabId) return newTab();
   const tab = tabs.find((t) => t.id === activeTabId);
@@ -987,7 +1071,8 @@ function serializeState() {
   return {
     activeTabIndex: Math.max(0, tabs.findIndex((t) => t.id === activeTabId)),
     tabs: tabs.map((t) => ({ name: t.name, root: serializeNode(t.root) })),
-    presets: presets.slice()
+    presets: presets.slice(),
+    usageTargets: { ...usageTargets }
   };
 }
 
@@ -1028,6 +1113,10 @@ async function restoreLastSession() {
   presets = Array.isArray(state.presets) ? state.presets : [];
   renderPresets();
 
+  if (state.usageTargets && typeof state.usageTargets === 'object') {
+    usageTargets = { ...usageTargets, ...state.usageTargets };
+  }
+
   if (!Array.isArray(state.tabs) || state.tabs.length === 0) return false;
 
   for (const savedTab of state.tabs) {
@@ -1063,7 +1152,6 @@ ipcRenderer.on('pty:exit', (event, { id, exitCode }) => {
 
 el('btn-new-tab').addEventListener('click', newTab);
 el('btn-empty-new').addEventListener('click', newTab);
-el('btn-add-session').addEventListener('click', addSessionToCurrentTab);
 el('btn-apply-grid').addEventListener('click', applyGrid);
 el('grid-cols').addEventListener('input', relayoutGrid);
 el('grid-rows').addEventListener('input', relayoutGrid);
@@ -1080,6 +1168,10 @@ el('search-input').addEventListener('keydown', (e) => {
 el('search-next').addEventListener('click', searchNext);
 el('search-prev').addEventListener('click', searchPrev);
 el('search-close').addEventListener('click', closeSearchBar);
+
+el('usage-refresh').addEventListener('click', refreshUsageStats);
+el('usage-today-target').addEventListener('click', () => editUsageTarget('today', '오늘'));
+el('usage-week-target').addEventListener('click', () => editUsageTarget('week', '이번 주'));
 
 el('btn-add-preset').addEventListener('click', addPresetFromInput);
 el('preset-input').addEventListener('keydown', (e) => {
@@ -1100,6 +1192,9 @@ window.addEventListener('resize', () => {
   renderSessionList();
   renderPresets();
   updateEmptyState();
+
+  refreshUsageStats();
+  setInterval(refreshUsageStats, 2 * 60 * 1000);
 
   const update = await ipcRenderer.invoke('app:checkUpdate');
   if (update && update.hasUpdate) {

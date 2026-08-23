@@ -27,6 +27,41 @@
 
       <div class="sidebar-section">
         <div class="sidebar-section-title">
+          <span>토큰 사용량</span>
+          <button id="usage-refresh" class="mini-btn" title="새로고침">↻</button>
+        </div>
+        <div id="usage-stats" class="usage-stats">
+          <div class="usage-plan-row">
+            <span class="usage-label">플랜</span>
+            <span class="usage-value" id="usage-plan">-</span>
+          </div>
+          <div class="usage-block">
+            <div class="usage-row">
+              <span class="usage-label">오늘</span>
+              <span class="usage-value" id="usage-today">-</span>
+            </div>
+            <div class="usage-bar"><div class="usage-bar-fill" id="usage-today-fill"></div></div>
+            <div class="usage-sub-row">
+              <span class="usage-sub" id="usage-today-sub">-</span>
+              <button class="usage-target-btn" id="usage-today-target" title="일일 목표 사용량 설정">목표 설정</button>
+            </div>
+          </div>
+          <div class="usage-block">
+            <div class="usage-row">
+              <span class="usage-label">이번 주</span>
+              <span class="usage-value" id="usage-week">-</span>
+            </div>
+            <div class="usage-bar"><div class="usage-bar-fill" id="usage-week-fill"></div></div>
+            <div class="usage-sub-row">
+              <span class="usage-sub" id="usage-week-sub">-</span>
+              <button class="usage-target-btn" id="usage-week-target" title="주간 목표 사용량 설정">목표 설정</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-section-title">
           <span>프리셋 명령어</span>
         </div>
         <div id="preset-chips" class="preset-chips"></div>
@@ -48,7 +83,6 @@
           <input id="grid-rows" type="number" min="1" max="8" value="1" title="세로 칸수" />
           <button class="icon-btn" id="btn-apply-grid" title="격자로 정렬">▦</button>
         </div>
-        <button class="icon-btn" id="btn-add-session" title="현재 탭에 세션 추가">➕</button>
       </div>
       <div id="panes-container"></div>
       <div id="empty-state" class="hidden">
